@@ -987,6 +987,76 @@
         } catch (err) {
           // Ignore storage quota errors
         }
+        scheduleCloudSave();
+      }
+
+      /* =====================================================================
+       * 2b. ONLINE (Telegram + sunucu)
+       * ===================================================================== */
+      const tg = window.Telegram && window.Telegram.WebApp;
+      const INIT_DATA = (tg && tg.initData) || '';
+      const ONLINE = Boolean(INIT_DATA);
+      var cloudTimer = null;
+      var cloudReady = false;
+      var serverInfo = { supporterUntil: null, price: 250 };
+
+      async function api(path, body) {
+        const opts = { headers: { 'X-Init-Data': INIT_DATA }, keepalive: true };
+        if (body !== undefined) {
+          opts.method = 'POST';
+          opts.headers['Content-Type'] = 'application/json';
+          opts.body = JSON.stringify(body);
+        }
+        const res = await fetch(path, opts);
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        return res.json();
+      }
+
+      function flushCloudSave() {
+        if (!ONLINE || !cloudReady) return;
+        clearTimeout(cloudTimer);
+        cloudTimer = null;
+        api('/api/save', { save }).catch(() => {});
+      }
+
+      function scheduleCloudSave() {
+        if (!ONLINE || !cloudReady) return;
+        clearTimeout(cloudTimer);
+        cloudTimer = setTimeout(flushCloudSave, 1500);
+      }
+
+      document.addEventListener('visibilitychange', () => {
+        if (document.hidden && cloudTimer) flushCloudSave();
+      });
+
+      async function refreshMe(adoptSave) {
+        if (!ONLINE) return null;
+        try {
+          const me = await api('/api/me');
+          if (adoptSave && me.save) Object.assign(save, me.save);
+          save.nickname = me.nickname;
+          save.isSupporter = Boolean(me.isSupporter);
+          serverInfo = { supporterUntil: me.supporterUntil, price: me.price };
+          try { localStorage.setItem(SAVE_KEY, JSON.stringify(save)); } catch (err) {}
+          updateHUD();
+          return me;
+        } catch (err) {
+          return null;
+        }
+      }
+
+      async function bootOnline() {
+        if (!ONLINE) return;
+        const me = await refreshMe(true);
+        if (!me) return;
+        cloudReady = true;
+        if (!me.save) scheduleCloudSave();
+        if (uiState === 'menu') initTower();
+      }
+
+      function submitScore(finalScore, runXp) {
+        if (!ONLINE || !cloudReady || finalScore <= 0) return;
+        api('/api/score', { score: finalScore, runXp }).catch(() => {});
       }
 
       function addXp(amount) {
@@ -1503,6 +1573,7 @@
         const isNewBest = score > save.best;
         if (isNewBest) save.best = score;
         persist();
+        submitScore(score, runEarnedXp);
 
         const totalH = blocks.length * BLOCK_H;
         targetCamY = totalH * 0.42;
@@ -1840,72 +1911,72 @@
         }[c]));
       }
 
-      function renderLeaderboard() {
+      async function renderLeaderboard() {
         document.getElementById('lbNickInput').value = save.nickname;
         document.querySelectorAll('#lbTabs .tab-btn').forEach(b => {
           b.classList.toggle('active', b.dataset.ltab === lbTab);
         });
 
-        const names = ['Nova', 'Atlas', 'Luna', 'Orion', 'Milo', 'Zoe', 'Kai', 'Aria', 'Leo', 'Maya'];
-        const isXp = lbTab === 'xp';
-        const base = isXp ? 45000 : (lbTab === 'monthly' ? 280 : 165);
-        const rows = [];
+        const list = document.getElementById('lbList');
+        const sticky = document.getElementById('lbSticky');
+        const msg = t => `<div class="lb-row"><span class="lb-name">${t}</span></div>`;
 
-        for (let i = 0; i < 520; i++) {
-          const val = isXp
-            ? Math.max(120, Math.round(base - i * 82 - Math.sin(i * 0.7) * 18))
-            : Math.max(1, base - Math.floor(i * 0.45));
-          rows.push({
-            id: `seed_${i}`,
-            name: `${names[i % names.length]}_${100 + i}`,
-            score: val,
-            supporter: i < 12 || i % 19 === 0
-          });
+        if (!ONLINE) {
+          list.innerHTML = msg('Open the game from Telegram to see the leaderboard.');
+          sticky.innerHTML = '';
+          return;
         }
 
-        const myVal = isXp ? save.totalXp : save.best;
-        rows.push({
-          id: save.playerId,
-          name: save.nickname,
-          score: myVal,
-          supporter: Boolean(save.isSupporter)
-        });
-        rows.sort((a, b) => b.score - a.score);
+        const tabAtStart = lbTab;
+        list.innerHTML = msg('Loading…');
+        let data;
+        try {
+          data = await api('/api/leaderboard?tab=' + encodeURIComponent(lbTab));
+        } catch (err) {
+          if (tabAtStart === lbTab) list.innerHTML = msg('Could not load. Please try again.');
+          return;
+        }
+        if (tabAtStart !== lbTab) return;
 
-        const fmt = v => isXp ? `${v.toLocaleString('en-US')} XP` : String(v);
+        const isXp = lbTab === 'xp';
+        const fmt = v => isXp ? `${Number(v).toLocaleString('en-US')} XP` : String(v);
 
-        document.getElementById('lbList').innerHTML = rows.slice(0, 500).map((r, i) => {
-          const isMe = r.id === save.playerId;
+        list.innerHTML = data.rows.length ? data.rows.map((r, i) => {
           const rk = i === 0 ? '🥇' : i === 1 ? '🥈' : i === 2 ? '🥉' : `#${i + 1}`;
           const badge = r.supporter ? '<span class="supporter-badge">PRO</span>' : '';
           return `
-            <div class="lb-row ${isMe ? 'me' : ''} ${r.supporter ? 'supporter' : ''}">
+            <div class="lb-row ${r.me ? 'me' : ''} ${r.supporter ? 'supporter' : ''}">
               <span class="lb-rank">${rk}</span>
               <span class="lb-name ${r.supporter ? 'supporter-name' : ''}">${escHtml(r.name)}${badge}</span>
               <span class="lb-score">${fmt(r.score)}</span>
             </div>
           `;
-        }).join('');
+        }).join('') : msg('No scores yet. Be the first!');
 
-        const myIdx = rows.findIndex(r => r.id === save.playerId);
-        const myBadge = save.isSupporter ? '<span class="supporter-badge">PRO</span>' : '';
-        document.getElementById('lbSticky').innerHTML = `
-          <div class="lb-row me ${save.isSupporter ? 'supporter' : ''}">
-            <span class="lb-rank">${myIdx >= 0 ? '#' + (myIdx + 1) : '#—'}</span>
-            <span class="lb-name ${save.isSupporter ? 'supporter-name' : ''}">${escHtml(save.nickname)} (Your Rank)${myBadge}</span>
-            <span class="lb-score">${fmt(myVal)}</span>
+        const me = data.me;
+        const myBadge = me.supporter ? '<span class="supporter-badge">PRO</span>' : '';
+        sticky.innerHTML = `
+          <div class="lb-row me ${me.supporter ? 'supporter' : ''}">
+            <span class="lb-rank">${me.rank ? '#' + me.rank : '#—'}</span>
+            <span class="lb-name ${me.supporter ? 'supporter-name' : ''}">${escHtml(me.name)} (Your Rank)${myBadge}</span>
+            <span class="lb-score">${fmt(me.score || 0)}</span>
           </div>
         `;
       }
 
       function renderSupporterModal() {
         const active = Boolean(save.isSupporter);
-        document.getElementById('supporterStatusText').textContent = active
-          ? 'Status: Active Supporter (PRO)'
-          : 'Status: Inactive';
+        let status = 'Status: Inactive';
+        if (active) {
+          status = 'Status: Active Supporter (PRO)';
+          if (serverInfo.supporterUntil) {
+            status += ' · until ' + new Date(serverInfo.supporterUntil).toLocaleDateString();
+          }
+        }
+        document.getElementById('supporterStatusText').textContent = status;
         document.getElementById('supporterActionBtn').textContent = active
-          ? 'RESTORE / CANCEL PASS'
-          : 'SUBSCRIBE ($4.99 / MO)';
+          ? 'MANAGE IN TELEGRAM'
+          : `SUBSCRIBE (⭐ ${serverInfo.price} / MO)`;
       }
 
       function openSupporterModal() {
@@ -1968,14 +2039,36 @@
       document.getElementById('btnSupporter').addEventListener('click', openSupporterModal);
       document.getElementById('settingsSupporterBtn').addEventListener('click', openSupporterModal);
 
-      document.getElementById('supporterActionBtn').addEventListener('click', () => {
-        save.isSupporter = !save.isSupporter;
-        persist();
-        renderSupporterModal();
-        if (!document.getElementById('lbModal').classList.contains('is-hidden')) {
-          renderLeaderboard();
+      document.getElementById('supporterActionBtn').addEventListener('click', async () => {
+        if (!ONLINE) {
+          showToast('Open the game from Telegram');
+          return;
         }
-        showToast(save.isSupporter ? 'Supporter Pass activated!' : 'Supporter Pass canceled.');
+        if (save.isSupporter) {
+          showToast('Cancel anytime: Telegram Settings > My Stars > Subscriptions');
+          return;
+        }
+        try {
+          const inv = await api('/api/subscribe', {});
+          tg.openInvoice(inv.link, async (status) => {
+            if (status === 'paid') {
+              showToast('Payment received! Activating…');
+              for (let i = 0; i < 8 && !save.isSupporter; i++) {
+                await new Promise(ok => setTimeout(ok, 1500));
+                await refreshMe(false);
+              }
+              renderSupporterModal();
+              if (!document.getElementById('lbModal').classList.contains('is-hidden')) {
+                renderLeaderboard();
+              }
+              showToast(save.isSupporter ? 'Supporter Pass activated!' : 'Payment is processing, check again soon');
+            } else if (status === 'failed') {
+              showToast('Payment failed');
+            }
+          });
+        } catch (err) {
+          showToast('Could not start payment');
+        }
       });
 
       document.querySelectorAll('[data-close]').forEach(btn => {
@@ -1998,10 +2091,20 @@
         });
       });
 
-      document.getElementById('lbNickSaveBtn').addEventListener('click', () => {
+      document.getElementById('lbNickSaveBtn').addEventListener('click', async () => {
         const val = (document.getElementById('lbNickInput').value || '').trim().slice(0, 16);
         if (!val) return;
-        save.nickname = val;
+        if (ONLINE) {
+          try {
+            const r = await api('/api/nickname', { nickname: val });
+            save.nickname = r.nickname;
+          } catch (err) {
+            showToast('Could not save nickname');
+            return;
+          }
+        } else {
+          save.nickname = val;
+        }
         persist();
         renderLeaderboard();
         showToast('Nickname saved!');
@@ -2027,6 +2130,7 @@
         persist();
         updateHUD();
         initTower();
+        refreshMe(false);
         showToast('Progress reset!');
       });
 
@@ -2040,6 +2144,7 @@
 
       initTower();
       setUIState('menu');
+      bootOnline();
       requestAnimationFrame(loop);
     })();
   </script>
