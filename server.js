@@ -110,6 +110,7 @@ async function initDb() {
       amount INT NOT NULL,
       created_at TIMESTAMPTZ NOT NULL DEFAULT now()
     );
+    ALTER TABLE payments ADD COLUMN IF NOT EXISTS is_first BOOLEAN NOT NULL DEFAULT false;
   `);
 }
 
@@ -240,7 +241,7 @@ app.get('/api/leaderboard', wrap(async (req, res) => {
 app.post('/api/subscribe', wrap(async (req, res) => {
   const link = await tgCall('createInvoiceLink', {
     title: 'VELVET STACK Supporter Pass',
-    description: 'PRO badge and glowing nickname on all leaderboards. Renews every month.',
+    description: `PRO badge and glowing nickname on all leaderboards. ${STARS_PRICE} Stars every 30 days, renews automatically. Cancel anytime in Telegram Settings > My Stars. Terms: /terms`,
     payload: 'supporter:' + req.tg.id,
     currency: 'XTR',
     prices: [{ label: 'Supporter Pass (1 month)', amount: STARS_PRICE }],
@@ -249,7 +250,90 @@ app.post('/api/subscribe', wrap(async (req, res) => {
   res.json({ link });
 }));
 
-/* ---------- Bot: /start ve Stars odemeleri ---------- */
+/* ---------- Bot: /start, Stars odemeleri, destek ---------- */
+const ADMIN_ID = process.env.ADMIN_ID ? String(process.env.ADMIN_ID).trim() : '';
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+async function safeSend(chatId, text, extra) {
+  try {
+    await tgCall('sendMessage', Object.assign({ chat_id: chatId, text }, extra || {}));
+  } catch (e) {
+    console.error('mesaj gonderilemedi:', e.message);
+  }
+}
+
+function termsText() {
+  return [
+    'VELVET STACK Supporter Pass: Terms',
+    '',
+    `Price: ${STARS_PRICE} Telegram Stars every 30 days. The subscription renews automatically until you cancel.`,
+    'What you get: a PRO badge and a glowing nickname on the leaderboards. These perks are cosmetic and do not change gameplay.',
+    'Cancel anytime: Telegram Settings > My Stars > Subscriptions. You keep your PRO status until the end of the period you already paid for.',
+    'Refunds and payment problems: send /paysupport and describe what happened.'
+  ].join('\n');
+}
+
+async function handleCommand(m, text) {
+  const parts = text.split(/\s+/);
+  const cmd = parts[0].split('@')[0].toLowerCase();
+  const rest = parts.slice(1).join(' ');
+  const isAdmin = ADMIN_ID && String(m.from.id) === ADMIN_ID;
+
+  if (cmd === '/start') {
+    const extra = PUBLIC_URL
+      ? { reply_markup: { inline_keyboard: [[{ text: 'Play', web_app: { url: PUBLIC_URL } }]] } }
+      : undefined;
+    await safeSend(m.chat.id, 'Welcome to VELVET STACK! Tap the button to play.', extra);
+  } else if (cmd === '/terms') {
+    await safeSend(m.chat.id, termsText());
+  } else if (cmd === '/paysupport') {
+    const who = `${m.from.first_name || ''}${m.from.username ? ' @' + m.from.username : ''} (id ${m.from.id})`;
+    if (ADMIN_ID) {
+      await safeSend(ADMIN_ID,
+        `Payment support request from ${who}:\n${rest || '(no message)'}\n\n` +
+        `Refund their last payment: /refund ${m.from.id}\nReply to them: /say ${m.from.id} your message`);
+      await safeSend(m.chat.id, 'Your request was sent to the owner. You will get a reply here soon. You can add details by sending /paysupport followed by your message.');
+    } else {
+      console.log('paysupport istegi:', who, rest);
+      await safeSend(m.chat.id, 'Please contact the bot owner about your payment. Include the date and amount of the payment.');
+    }
+  } else if (cmd === '/say' && isAdmin) {
+    const id = parseInt(parts[1], 10);
+    const msg = parts.slice(2).join(' ');
+    if (!id || !msg) return safeSend(m.chat.id, 'Usage: /say <user_id> <message>');
+    await safeSend(id, msg);
+    await safeSend(m.chat.id, 'Sent.');
+  } else if (cmd === '/refund' && isAdmin) {
+    const uid = parseInt(rest, 10);
+    if (!uid) return safeSend(m.chat.id, 'Usage: /refund <user_id>');
+    const { rows } = await pool.query(
+      'SELECT charge_id, is_first FROM payments WHERE tg_id = $1 ORDER BY created_at DESC', [uid]);
+    if (!rows.length) return safeSend(m.chat.id, 'No payments found for ' + uid);
+    const report = [];
+    try {
+      await tgCall('refundStarPayment', { user_id: uid, telegram_payment_charge_id: rows[0].charge_id });
+      report.push('Refund sent.');
+    } catch (e) {
+      return safeSend(m.chat.id, 'Refund failed: ' + e.message);
+    }
+    const first = rows.find(r => r.is_first);
+    if (first) {
+      try {
+        await tgCall('editUserStarSubscription', {
+          user_id: uid, telegram_payment_charge_id: first.charge_id, is_canceled: true
+        });
+        report.push('Subscription cancelled.');
+      } catch (e) {
+        report.push('Could not cancel the subscription: ' + e.message);
+      }
+    }
+    await pool.query('UPDATE users SET supporter_until = now() WHERE tg_id = $1', [uid]);
+    report.push('PRO removed.');
+    await safeSend(m.chat.id, report.join(' '));
+    await safeSend(uid, 'Your payment was refunded and your Supporter Pass was cancelled.');
+  }
+}
+
 async function handleUpdate(u) {
   if (u.pre_checkout_query) {
     await tgCall('answerPreCheckoutQuery', { pre_checkout_query_id: u.pre_checkout_query.id, ok: true });
@@ -269,29 +353,41 @@ async function handleUpdate(u) {
         supporter_until = GREATEST(COALESCE(users.supporter_until, to_timestamp(0)), EXCLUDED.supporter_until)`,
       [m.from.id, cleanNick(m.from.first_name) || 'Player', exp]);
     await pool.query(
-      'INSERT INTO payments (charge_id, tg_id, amount) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING',
-      [sp.telegram_payment_charge_id, m.from.id, sp.total_amount]);
-    await tgCall('sendMessage', {
-      chat_id: m.chat.id,
-      text: sp.is_recurring && !sp.is_first_recurring
-        ? 'Your Supporter Pass was renewed. Thank you!'
-        : 'Thank you! Your Supporter Pass is active.'
-    });
+      'INSERT INTO payments (charge_id, tg_id, amount, is_first) VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING',
+      [sp.telegram_payment_charge_id, m.from.id, sp.total_amount, !sp.is_recurring || !!sp.is_first_recurring]);
+    const renewal = sp.is_recurring && !sp.is_first_recurring;
+    await safeSend(m.chat.id, renewal
+      ? 'Your Supporter Pass was renewed. Thank you!'
+      : 'Thank you! Your Supporter Pass is active. Cancel anytime in Telegram Settings > My Stars > Subscriptions.');
+    if (ADMIN_ID) {
+      await safeSend(ADMIN_ID, `${renewal ? 'Renewal' : 'New supporter'}: ${m.from.first_name || ''} (id ${m.from.id}), ${sp.total_amount} Stars.`);
+    }
     return;
   }
 
   const text = (m.text || '').trim();
-  if (text.startsWith('/start')) {
-    const body = { chat_id: m.chat.id, text: 'Welcome to VELVET STACK! Tap the button to play.' };
-    if (PUBLIC_URL) {
-      body.reply_markup = { inline_keyboard: [[{ text: 'Play', web_app: { url: PUBLIC_URL } }]] };
+  if (text.startsWith('/')) await handleCommand(m, text);
+}
+
+// Odeme mesajlari kaybolmasin diye hata olursa tekrar dener
+async function handleWithRetry(u) {
+  const critical = Boolean(u.message && u.message.successful_payment);
+  const tries = critical ? 6 : 1;
+  for (let i = 0; i < tries; i++) {
+    try {
+      await handleUpdate(u);
+      return;
+    } catch (e) {
+      console.error('update hatasi:', e.message);
+      if (critical && i < tries - 1) await sleep(2000 * (i + 1));
     }
-    await tgCall('sendMessage', body);
-  } else if (text.startsWith('/paysupport')) {
-    await tgCall('sendMessage', {
-      chat_id: m.chat.id,
-      text: 'Payment problem or refund request? Write to the bot owner on Telegram and include your payment details.'
-    });
+  }
+  if (critical) {
+    const sp = u.message.successful_payment;
+    console.error('KRITIK: odeme islenemedi', JSON.stringify({ from: u.message.from.id, sp }));
+    if (ADMIN_ID) {
+      await safeSend(ADMIN_ID, `URGENT: a payment could not be activated. User id ${u.message.from.id}, charge ${sp.telegram_payment_charge_id}. Check the Railway logs.`);
+    }
   }
 }
 
@@ -305,11 +401,11 @@ async function pollUpdates() {
       });
       for (const u of updates) {
         offset = u.update_id + 1;
-        await handleUpdate(u).catch(e => console.error('update hatasi:', e.message));
+        await handleWithRetry(u);
       }
     } catch (e) {
       console.error('poll hatasi:', e.message);
-      await new Promise(r => setTimeout(r, 3000));
+      await sleep(3000);
     }
   }
 }
