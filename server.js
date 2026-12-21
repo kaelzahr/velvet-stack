@@ -111,6 +111,21 @@ async function initDb() {
       created_at TIMESTAMPTZ NOT NULL DEFAULT now()
     );
     ALTER TABLE payments ADD COLUMN IF NOT EXISTS is_first BOOLEAN NOT NULL DEFAULT false;
+    CREATE TABLE IF NOT EXISTS runs (
+      tg_id BIGINT NOT NULL,
+      run_id TEXT NOT NULL,
+      started_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      PRIMARY KEY (tg_id, run_id)
+    );
+    CREATE TABLE IF NOT EXISTS flagged (
+      id SERIAL PRIMARY KEY,
+      tg_id BIGINT NOT NULL,
+      score INT NOT NULL,
+      elapsed_ms BIGINT NOT NULL,
+      min_ms BIGINT NOT NULL,
+      reason TEXT NOT NULL,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    );
   `);
 }
 
@@ -166,6 +181,33 @@ app.post('/api/nickname', wrap(async (req, res) => {
   res.json({ nickname: nick });
 }));
 
+/* ---------- Hile onleme ----------
+ * Oyunun kurallarindan bir skorun en az ne kadar surede yapilabilecegi hesaplanir.
+ * Bir blogu yerlestirmek icin hareketli blogun belli bir mesafe kat etmesi gerekir
+ * (hiz: min(230, 98 + 2.5 * blokNo)), bir blok en fazla 2 puan, ortalama en fazla 1.4 puan.
+ * Sure, sunucunun kendi saatiyle olculur; oyuncu bunu degistiremez. */
+const GAME_BASE = 100;
+const GAME_OFFSET = GAME_BASE * 1.48;
+const GAME_MIN_SIZE = 4;
+
+function minRunMs(score) {
+  const n = Math.ceil(score / 1.4);
+  let t = 0;
+  for (let k = 1; k <= n; k++) t += (GAME_OFFSET - 7.4) / Math.min(230, 98 + 2.5 * k);
+  t -= (2 * (GAME_BASE - GAME_MIN_SIZE) + 14 * Math.floor(n / 5)) / 100.5;
+  return Math.max(0, t * 1000);
+}
+
+app.post('/api/run/start', wrap(async (req, res) => {
+  const runId = String((req.body && req.body.runId) || '');
+  if (/^[a-z0-9]{8,40}$/.test(runId)) {
+    await pool.query(
+      'INSERT INTO runs (tg_id, run_id) VALUES ($1, $2) ON CONFLICT DO NOTHING', [req.tg.id, runId]);
+    await pool.query("DELETE FROM runs WHERE started_at < now() - interval '1 day'");
+  }
+  res.json({ ok: true });
+}));
+
 const lastScoreAt = new Map();
 app.post('/api/score', wrap(async (req, res) => {
   const now = Date.now();
@@ -176,6 +218,30 @@ app.post('/api/score', wrap(async (req, res) => {
   let runXp = Math.floor(Number(req.body && req.body.runXp) || 0);
   if (!Number.isFinite(score) || score < 1 || score > 1000000) return res.status(400).json({ error: 'bad' });
   runXp = Math.max(0, Math.min(runXp, 2 * score + 2));
+
+  // Oyunun gercekten bu surede oynanip oynanmadigini kontrol et.
+  // Supheli skor sessizce sayilmaz; cevap normal gorunur, oyuncu banlanmaz.
+  const runId = String((req.body && req.body.runId) || '');
+  let elapsedMs = 0;
+  let reason = null;
+  if (!/^[a-z0-9]{8,40}$/.test(runId)) {
+    reason = 'no-run-id';
+  } else {
+    const r = await pool.query(
+      'DELETE FROM runs WHERE tg_id = $1 AND run_id = $2 RETURNING EXTRACT(EPOCH FROM (now() - started_at)) * 1000 AS ms',
+      [req.tg.id, runId]);
+    if (!r.rows.length) reason = 'unknown-run';
+    else elapsedMs = Math.round(Number(r.rows[0].ms));
+  }
+  const needMs = Math.round(minRunMs(score));
+  if (!reason && elapsedMs < needMs * 0.9 - 2500) reason = 'too-fast';
+  if (reason) {
+    console.log('supheli skor sayilmadi:', req.tg.id, score, elapsedMs, needMs, reason);
+    await pool.query(
+      'INSERT INTO flagged (tg_id, score, elapsed_ms, min_ms, reason) VALUES ($1, $2, $3, $4, $5)',
+      [req.tg.id, score, elapsedMs, needMs, reason]);
+    return res.json({ ok: true });
+  }
 
   const iso = new Date().toISOString();
   const upsert = `
@@ -297,6 +363,13 @@ async function handleCommand(m, text) {
       console.log('paysupport istegi:', who, rest);
       await safeSend(m.chat.id, 'Please contact the bot owner about your payment. Include the date and amount of the payment.');
     }
+  } else if (cmd === '/flags' && isAdmin) {
+    const { rows } = await pool.query(
+      'SELECT tg_id, score, elapsed_ms, min_ms, reason FROM flagged ORDER BY created_at DESC LIMIT 10');
+    await safeSend(m.chat.id, rows.length
+      ? 'Last uncounted runs:\n' + rows.map(r =>
+          `${r.tg_id}: score ${r.score}, played ${Math.round(r.elapsed_ms / 1000)}s, needs ${Math.round(r.min_ms / 1000)}s (${r.reason})`).join('\n')
+      : 'No uncounted runs.');
   } else if (cmd === '/say' && isAdmin) {
     const id = parseInt(parts[1], 10);
     const msg = parts.slice(2).join(' ');

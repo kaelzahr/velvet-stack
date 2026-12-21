@@ -1054,9 +1054,19 @@
         if (uiState === 'menu') initTower();
       }
 
+      var currentRunId = null;
+
+      function startRun() {
+        currentRunId = null;
+        if (!ONLINE || !cloudReady) return;
+        const id = Math.random().toString(36).slice(2, 12) + Date.now().toString(36);
+        currentRunId = id;
+        api('/api/run/start', { runId: id }).catch(() => {});
+      }
+
       function submitScore(finalScore, runXp) {
         if (!ONLINE || !cloudReady || finalScore <= 0) return;
-        api('/api/score', { score: finalScore, runXp }).catch(() => {});
+        api('/api/score', { score: finalScore, runXp, runId: currentRunId }).catch(() => {});
       }
 
       function addXp(amount) {
@@ -1387,6 +1397,7 @@
         maxComboRun = 0;
         runEarnedXp = 0;
         overdriveLeft = 0;
+        startRun();
         document.getElementById('scoreValue').textContent = '0';
         document.getElementById('comboBadge').classList.add('is-hidden');
         document.getElementById('overdriveBadge').classList.add('is-hidden');
