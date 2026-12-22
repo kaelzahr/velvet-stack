@@ -79,8 +79,6 @@
       border-radius: 999px;
       background: var(--glass);
       border: 1px solid var(--border);
-      backdrop-filter: blur(10px);
-      -webkit-backdrop-filter: blur(10px);
       font-size: 12px;
       font-weight: 800;
       letter-spacing: 0.3px;
@@ -97,8 +95,6 @@
       border-radius: 50%;
       border: 1px solid var(--border);
       background: var(--glass);
-      backdrop-filter: blur(10px);
-      -webkit-backdrop-filter: blur(10px);
       color: #fff;
       display: inline-flex;
       align-items: center;
@@ -155,7 +151,6 @@
       text-transform: uppercase;
       background: rgba(255, 255, 255, 0.22);
       border: 1px solid rgba(255, 255, 255, 0.36);
-      backdrop-filter: blur(8px);
       font-variant-numeric: tabular-nums;
     }
 
@@ -254,8 +249,6 @@
       border-radius: 16px;
       border: 1px solid var(--border);
       background: var(--glass);
-      backdrop-filter: blur(10px);
-      -webkit-backdrop-filter: blur(10px);
       color: #fff;
       font-size: 10.5px;
       font-weight: 800;
@@ -279,8 +272,6 @@
       border-radius: 999px;
       border: 1px solid var(--border);
       background: var(--glass);
-      backdrop-filter: blur(10px);
-      -webkit-backdrop-filter: blur(10px);
       color: #fff;
       font-size: 12.5px;
       font-weight: 800;
@@ -336,7 +327,6 @@
       border-radius: 14px;
       background: var(--glass);
       border: 1px solid var(--border);
-      backdrop-filter: blur(10px);
     }
 
     .go-cell .k {
@@ -359,8 +349,6 @@
       inset: 0;
       z-index: 50;
       background: rgba(8, 12, 22, 0.7);
-      backdrop-filter: blur(8px);
-      -webkit-backdrop-filter: blur(8px);
       display: flex;
       align-items: center;
       justify-content: center;
@@ -939,11 +927,11 @@
       ];
 
       const AUTO_ATMOSPHERES = [
-        { top: [220, 233, 245], bot: [245, 222, 201] },
-        { top: [242, 186, 160], bot: [224, 152, 178] },
-        { top: [132, 108, 168], bot: [216, 134, 146] },
-        { top: [44, 52, 92], bot: [96, 72, 128] },
-        { top: [16, 20, 42], bot: [38, 34, 72] }
+        { top: [14, 10, 38], bot: [52, 20, 92] },
+        { top: [10, 24, 58], bot: [22, 66, 118] },
+        { top: [30, 10, 58], bot: [104, 26, 116] },
+        { top: [8, 14, 40], bot: [18, 56, 104] },
+        { top: [6, 6, 22], bot: [34, 16, 70] }
       ];
 
       /* =====================================================================
@@ -1233,7 +1221,9 @@
 
       let cw = window.innerWidth;
       let ch = window.innerHeight;
-      let dpr = Math.min(window.devicePixelRatio || 1, 1.75);
+      let dprCap = 1.75;
+      let lowFx = false;
+      let dpr = Math.min(window.devicePixelRatio || 1, dprCap);
 
       let uiState = 'menu'; // menu | playing | paused | gameover
       let score = 0;
@@ -1276,7 +1266,7 @@
       function resizeCanvas() {
         cw = window.innerWidth;
         ch = window.innerHeight;
-        dpr = Math.min(window.devicePixelRatio || 1, 1.75);
+        dpr = Math.min(window.devicePixelRatio || 1, dprCap);
         canvas.width = Math.round(cw * dpr);
         canvas.height = Math.round(ch * dpr);
         canvas.style.width = cw + 'px';
@@ -1328,8 +1318,9 @@
         };
       }
 
+      var hueShift = 0;
       function hslStr(c, dl = 0) {
-        return `hsl(${c.h}, ${c.s}%, ${Math.max(12, Math.min(94, c.l + dl))}%)`;
+        return `hsl(${(c.h + hueShift) % 360}, ${c.s}%, ${Math.max(12, Math.min(94, c.l + dl))}%)`;
       }
 
       function getIsoScale() {
@@ -1377,7 +1368,7 @@
         moving = {
           x: isX ? top.x - offset : top.x,
           z: isX ? top.z : top.z - offset,
-          y: top.y + BLOCK_H,
+          y: top.y + top.h,
           w: top.w,
           d: top.d,
           h: BLOCK_H,
@@ -1601,6 +1592,171 @@
       /* =====================================================================
        * 6. RENDERING (Strict Isometric Depth Sorting)
        * ===================================================================== */
+      /* ---- Arka plan katmanlari ---- */
+      const bgCache = document.createElement('canvas');
+      const bgCtx = bgCache.getContext('2d');
+      let bgLast = -1;
+      let noisePat = null;
+      function makeNoise() {
+        const c = document.createElement('canvas');
+        c.width = c.height = 96;
+        const x = c.getContext('2d');
+        const im = x.createImageData(96, 96);
+        for (let i = 0; i < im.data.length; i += 4) {
+          const v = Math.random() * 255;
+          im.data[i] = im.data[i + 1] = im.data[i + 2] = v;
+          im.data[i + 3] = 255;
+        }
+        x.putImageData(im, 0, 0);
+        return c;
+      }
+
+      function renderBgCache(time, tCol, bCol) {
+        const w = Math.max(2, Math.round(cw * 0.5));
+        const h = Math.max(2, Math.round(ch * 0.5));
+        if (bgCache.width !== w || bgCache.height !== h) { bgCache.width = w; bgCache.height = h; }
+        const g = bgCtx;
+        g.globalCompositeOperation = 'source-over';
+        const grad = g.createLinearGradient(0, 0, 0, h);
+        grad.addColorStop(0, tCol);
+        grad.addColorStop(1, bCol);
+        g.fillStyle = grad;
+        g.fillRect(0, 0, w, h);
+        g.globalCompositeOperation = 'lighter';
+        const R = Math.max(w, h);
+        for (let i = 0; i < 3; i++) {
+          const ax = w * (0.5 + 0.4 * Math.sin(time * 0.11 + i * 2.2));
+          const ay = h * (0.38 + 0.28 * Math.cos(time * 0.09 + i * 1.7));
+          const ag = g.createRadialGradient(ax, ay, 0, ax, ay, R * 0.62);
+          ag.addColorStop(0, `hsla(${(hueShift + i * 95) % 360}, 95%, 58%, 0.2)`);
+          ag.addColorStop(1, 'hsla(0, 0%, 0%, 0)');
+          g.fillStyle = ag;
+          g.fillRect(0, 0, w, h);
+        }
+        for (let i = 0; i < 3; i++) {
+          const nx = w * (0.5 + 0.55 * Math.cos(time * 0.035 + i * 2.1));
+          const ny = h * (0.55 + 0.4 * Math.sin(time * 0.03 + i * 2.7));
+          const ng = g.createRadialGradient(nx, ny, 0, nx, ny, R * 0.95);
+          ng.addColorStop(0, `hsla(${(hueShift * 0.5 + 150 + i * 75) % 360}, 80%, 45%, 0.14)`);
+          ng.addColorStop(1, 'hsla(0, 0%, 0%, 0)');
+          g.fillStyle = ng;
+          g.fillRect(0, 0, w, h);
+        }
+        for (let i = 0; i < 2; i++) {
+          g.save();
+          g.translate(w * (0.25 + 0.5 * i) + Math.sin(time * 0.07 + i) * w * 0.08, -h * 0.1);
+          g.rotate(0.42 - i * 0.84);
+          const rg = g.createLinearGradient(-w * 0.18, 0, w * 0.18, 0);
+          rg.addColorStop(0, 'hsla(0, 0%, 100%, 0)');
+          rg.addColorStop(0.5, `hsla(${(hueShift + 40 + i * 120) % 360}, 90%, 75%, 0.07)`);
+          rg.addColorStop(1, 'hsla(0, 0%, 100%, 0)');
+          g.fillStyle = rg;
+          g.fillRect(-w * 0.18, 0, w * 0.36, h * 1.6);
+          g.restore();
+        }
+        g.globalCompositeOperation = 'source-over';
+        if (!noisePat) noisePat = g.createPattern(makeNoise(), 'repeat');
+        g.globalAlpha = 0.012;
+        g.fillStyle = noisePat;
+        g.fillRect(0, 0, w, h);
+        g.globalAlpha = 1;
+        const vg = g.createRadialGradient(w / 2, h * 0.5, Math.min(w, h) * 0.35, w / 2, h * 0.5, Math.max(w, h) * 0.8);
+        vg.addColorStop(0, 'rgba(0,0,0,0)');
+        vg.addColorStop(1, 'rgba(0,0,0,0.5)');
+        g.fillStyle = vg;
+        g.fillRect(0, 0, w, h);
+      }
+
+      const farStars = Array.from({ length: 90 }, () => ({
+        x: Math.random(), y: Math.random(), r: 0.5 + Math.random() * 1.1,
+        d: 0.15 + Math.random() * 0.85, tw: Math.random() * 6.28, sp: 1 + Math.random() * 2
+      }));
+      const orbs = Array.from({ length: 12 }, () => ({
+        x: Math.random(), y: Math.random(), r: 26 + Math.random() * 60,
+        h: Math.random() * 360, sp: 0.004 + Math.random() * 0.01, ph: Math.random() * 6.28
+      }));
+      const motes = Array.from({ length: 36 }, () => ({
+        x: Math.random(), y: Math.random(), sp: 0.02 + Math.random() * 0.05, tw: Math.random() * 6.28
+      }));
+      const shoot = { next: 4, t0: -99, x: 0, y: 0 };
+      const starSprite = (() => {
+        const c = document.createElement('canvas');
+        c.width = c.height = 48;
+        const x = c.getContext('2d');
+        const g = x.createRadialGradient(24, 24, 0, 24, 24, 24);
+        g.addColorStop(0, 'rgba(255,255,255,1)');
+        g.addColorStop(0.18, 'rgba(255,255,255,0.55)');
+        g.addColorStop(1, 'rgba(255,255,255,0)');
+        x.fillStyle = g;
+        x.fillRect(0, 0, 48, 48);
+        return c;
+      })();
+
+      function drawBgExtras(time, starAlpha) {
+        const cy = typeof camY === 'number' ? camY : 0;
+        // Derin yildizlar: kule yukseldikce asagi kayar (yukari cikma hissi)
+        ctx.fillStyle = '#ffffff';
+        const sa = Math.max(0.35, starAlpha);
+        for (let i = 0; i < farStars.length; i++) {
+          const st = farStars[i];
+          const y = (((st.y * ch + cy * st.d * 0.5) % ch) + ch) % ch;
+          ctx.globalAlpha = sa * st.d * (0.5 + 0.5 * Math.sin(time * st.sp + st.tw));
+          ctx.fillRect(st.x * cw, y, st.r * 1.6, st.r * 1.6);
+        }
+        // Parlak yildizlar
+        for (let i = 0; i < 8; i++) {
+          const st = stars[i];
+          const sz = 14 + 10 * (0.5 + 0.5 * Math.sin(time * st.sp * 1.3 + st.tw));
+          ctx.globalAlpha = Math.max(0.3, sa) * 0.9;
+          ctx.drawImage(starSprite, st.x * cw - sz, st.y * ch - sz, sz * 2, sz * 2);
+        }
+        ctx.globalCompositeOperation = 'lighter';
+        if (!lowFx) {
+          // Yumusak bokeh toplari
+          for (let i = 0; i < orbs.length; i++) {
+            const o = orbs[i];
+            const ox = (o.x + 0.04 * Math.sin(time * 0.1 + o.ph)) * cw;
+            const oy = ((((o.y - time * o.sp) % 1) + 1) % 1) * ch;
+            const og = ctx.createRadialGradient(ox, oy, 0, ox, oy, o.r);
+            og.addColorStop(0, `hsla(${(hueShift + o.h) % 360}, 90%, 65%, 0.11)`);
+            og.addColorStop(1, 'hsla(0, 0%, 0%, 0)');
+            ctx.fillStyle = og;
+            ctx.fillRect(ox - o.r, oy - o.r, o.r * 2, o.r * 2);
+          }
+          // Suzulen isik tanecikleri
+          ctx.fillStyle = '#ffffff';
+          for (let i = 0; i < motes.length; i++) {
+            const m = motes[i];
+            ctx.globalAlpha = 0.25 + 0.3 * Math.sin(time * 1.6 + m.tw);
+            ctx.fillRect(m.x * cw, ((((m.y - time * m.sp) % 1) + 1) % 1) * ch, 1.6, 1.6);
+          }
+        }
+        // Ara sira kayan yildiz
+        if (time > shoot.next) {
+          shoot.t0 = time;
+          shoot.next = time + 6 + Math.random() * 6;
+          shoot.x = cw * (0.15 + Math.random() * 0.6);
+          shoot.y = ch * (0.04 + Math.random() * 0.3);
+        }
+        const sp = (time - shoot.t0) / 0.75;
+        if (sp >= 0 && sp < 1) {
+          const hx = shoot.x + sp * 280;
+          const hy = shoot.y + sp * 160;
+          const sg = ctx.createLinearGradient(hx - 110, hy - 63, hx, hy);
+          sg.addColorStop(0, 'rgba(255,255,255,0)');
+          sg.addColorStop(1, `rgba(255,255,255,${0.9 * (1 - sp)})`);
+          ctx.globalAlpha = 1;
+          ctx.strokeStyle = sg;
+          ctx.lineWidth = 1.8;
+          ctx.beginPath();
+          ctx.moveTo(hx - 110, hy - 63);
+          ctx.lineTo(hx, hy);
+          ctx.stroke();
+        }
+        ctx.globalCompositeOperation = 'source-over';
+        ctx.globalAlpha = 1;
+      }
+
       function drawBackground(time) {
         const bg = getBgTheme();
         let tCol, bCol;
@@ -1622,11 +1778,11 @@
           starAlpha = bg.id === 'midnight' || bg.id === 'boreal' ? 0.72 : 0.22;
         }
 
-        const grad = ctx.createLinearGradient(0, 0, 0, ch);
-        grad.addColorStop(0, tCol);
-        grad.addColorStop(1, bCol);
-        ctx.fillStyle = grad;
-        ctx.fillRect(0, 0, cw, ch);
+        if (bgLast < 0 || time - bgLast > (lowFx ? 1 / 15 : 1 / 30)) {
+          renderBgCache(time, tCol, bCol);
+          bgLast = time;
+        }
+        ctx.drawImage(bgCache, 0, 0, cw, ch);
 
         ctx.fillStyle = '#ffffff';
         for (let i = 0; i < stars.length; i++) {
@@ -1637,7 +1793,7 @@
           ctx.fill();
         }
 
-        ctx.globalAlpha = 0.13;
+        ctx.globalAlpha = 0.05;
         for (let i = 0; i < clouds.length; i++) {
           const cl = clouds[i];
           ctx.beginPath();
@@ -1645,6 +1801,8 @@
           ctx.fill();
         }
         ctx.globalAlpha = 1;
+
+        drawBgExtras(time, starAlpha);
       }
 
       function drawIsoBox(b, rot = 0) {
@@ -1693,13 +1851,29 @@
         ctx.closePath();
         ctx.fill();
 
-        ctx.strokeStyle = 'rgba(255,255,255,0.34)';
-        ctx.lineWidth = 1;
+        // Neon kenar isigi
+        const nh = (b.color.h + hueShift) % 360;
+        ctx.lineJoin = 'round';
+        ctx.strokeStyle = `hsla(${nh}, 100%, 80%, 0.95)`;
+        ctx.lineWidth = 1.7;
         ctx.beginPath();
         ctx.moveTo(left.x, left.y);
         ctx.lineTo(top.x, top.y);
         ctx.lineTo(right.x, right.y);
+        ctx.lineTo(front.x, front.y);
+        ctx.closePath();
         ctx.stroke();
+        ctx.strokeStyle = `hsla(${nh}, 100%, 72%, 0.5)`;
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.moveTo(front.x, front.y);
+        ctx.lineTo(frontB.x, frontB.y);
+        ctx.moveTo(left.x, left.y);
+        ctx.lineTo(leftB.x, leftB.y);
+        ctx.moveTo(right.x, right.y);
+        ctx.lineTo(rightB.x, rightB.y);
+        ctx.stroke();
+        ctx.lineWidth = 1;
 
         if (rot === 0) {
           ctx.strokeStyle = 'rgba(0,0,0,0.16)';
@@ -1775,6 +1949,7 @@
       function draw(time) {
         ctx.save();
         ctx.scale(dpr, dpr);
+        hueShift = (time * 16) % 360;
         drawBackground(time);
 
         if (shake > 0) {
@@ -1791,8 +1966,39 @@
           }
         }
 
+        // Kule ve zemin parıltısı
+        {
+          const sc = getIsoScale() * camZoom;
+          const hBase = ((blocks[0] ? blocks[0].color.h : 200) + hueShift) % 360;
+          const hTop = ((top ? top.color.h : 200) + hueShift) % 360;
+          ctx.save();
+          ctx.globalCompositeOperation = 'lighter';
+          const gp = isoProject(0, 0, 0);
+          ctx.translate(gp.x, gp.y + 6 * sc);
+          ctx.scale(1, 0.5);
+          const gg = ctx.createRadialGradient(0, 0, 0, 0, 0, 190 * sc);
+          gg.addColorStop(0, `hsla(${hBase}, 100%, 62%, 0.42)`);
+          gg.addColorStop(1, `hsla(${hBase}, 100%, 50%, 0)`);
+          ctx.fillStyle = gg;
+          ctx.fillRect(-190 * sc, -190 * sc, 380 * sc, 380 * sc);
+          ctx.restore();
+          if (top) {
+            const tp = isoProject(top.x, top.y + top.h, top.z);
+            ctx.save();
+            ctx.globalCompositeOperation = 'lighter';
+            const tg = ctx.createRadialGradient(tp.x, tp.y, 0, tp.x, tp.y, 170 * sc);
+            tg.addColorStop(0, `hsla(${hTop}, 100%, 65%, 0.34)`);
+            tg.addColorStop(1, `hsla(${hTop}, 100%, 55%, 0)`);
+            ctx.fillStyle = tg;
+            ctx.fillRect(tp.x - 170 * sc, tp.y - 170 * sc, 340 * sc, 340 * sc);
+            ctx.restore();
+          }
+        }
+
         // 2. Tower blocks
         for (let i = 0; i < blocks.length; i++) {
+          const bp = isoProject(blocks[i].x, blocks[i].y, blocks[i].z);
+          if (bp.y < -90 || bp.y > ch + 140) continue;
           drawIsoBox(blocks[i], 0);
         }
 
@@ -2145,11 +2351,35 @@
         showToast('Progress reset!');
       });
 
+      var fpsT = 0, fpsN = 0, slowStreak = 0, fpsEl = null;
+      function trackFps(ts) {
+        fpsN++;
+        if (ts - fpsT < 1000) return;
+        const fps = fpsN * 1000 / (ts - fpsT);
+        fpsN = 0;
+        fpsT = ts;
+        if (window.__SHOW_FPS || location.hash === '#fps') {
+          if (!fpsEl) {
+            fpsEl = document.createElement('div');
+            fpsEl.style.cssText = 'position:fixed;left:8px;bottom:8px;z-index:99;font:600 12px monospace;color:#7CFFB2;background:rgba(0,0,0,.55);padding:3px 7px;border-radius:6px;pointer-events:none';
+            document.body.appendChild(fpsEl);
+          }
+          fpsEl.textContent = Math.round(fps) + ' FPS' + (lowFx ? ' (lite)' : '');
+        }
+        if (document.hidden || fps > 44) { slowStreak = 0; return; }
+        if (++slowStreak >= 2 && !lowFx) {
+          lowFx = true;
+          dprCap = 1.25;
+          resizeCanvas();
+        }
+      }
+
       function loop(ts) {
         const dt = Math.min(0.033, Math.max(0, (ts - lastTs) / 1000));
         lastTs = ts;
         update(dt);
         draw(ts / 1000);
+        trackFps(ts);
         requestAnimationFrame(loop);
       }
 
